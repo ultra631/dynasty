@@ -5980,12 +5980,15 @@ function serieEntre(idA, idB){
     r.n++; if(gA > gB) r.wa++; else r.wb++; });
   return r;
 }
+let seriesManuelles = {};                         // overrides manuels des séries (doc config/series)
+const cleSerie = (a, b) => [a, b].slice().sort().join('|');
 function calculerSeries(){
   const cl = classementLigue().slice(0, SERIES_NB);   // 6 meilleures équipes actives
   const seed = {}; cl.forEach((e, i) => seed[e.id] = i + 1);
   const mk = (a, b) => {          // a, b = ids (ou null si pas encore connu) ; le meilleur rang est affiché en premier
     if(a && b && seed[b] < seed[a]) [a, b] = [b, a];
-    const s = (a && b) ? serieEntre(a, b) : {wa:0, wb:0, n:0};
+    let s = (a && b) ? serieEntre(a, b) : {wa:0, wb:0, n:0};
+    if(a && b){ const ov = seriesManuelles[cleSerie(a, b)]; if(ov && ov.gagnant === a) s = {wa:(ov.g||0), wb:(ov.p||0), n:(ov.g||0)+(ov.p||0)}; else if(ov && ov.gagnant === b) s = {wa:(ov.p||0), wb:(ov.g||0), n:(ov.g||0)+(ov.p||0)}; }
     const gagnant = s.wa >= SERIES_VICTOIRES ? a : (s.wb >= SERIES_VICTOIRES ? b : null);
     return {a, b, wa:s.wa, wb:s.wb, n:s.n, gagnant};
   };
@@ -6002,6 +6005,52 @@ function calculerSeries(){
   const r3 = r2.length ? [mk(r2[0].gagnant, r2[1].gagnant)] : [];
   let commence = false; if(snapMatchs) snapMatchs.forEach(d => { if(estMatchSeries(d.data())) commence = true; });
   return {seed, rondes:[r1, r2, r3], champion: r3[0] && r3[0].gagnant, commence};
+}
+function initSeries(){
+  try { db.collection('config').doc('series').onSnapshot(doc => {
+    seriesManuelles = (doc.exists && doc.data() && doc.data().manuel) || {};
+    if(typeof rendreSeries === 'function') rendreSeries();
+  }, e => {}); } catch(e){}
+}
+function ouvrirSerieManuelle(){
+  if(!estAdmin) return;
+  const S = calculerSeries(); const noms = [t('se.r1'), t('se.r2'), t('se.r3')]; const series = [];
+  S.rondes.forEach((r, ri) => r.forEach(s => { if(s.a && s.b) series.push({ key:cleSerie(s.a, s.b), a:s.a, b:s.b, label:noms[ri] }); }));
+  if(!series.length){ alert('Aucune série avec 2 équipes connues pour l\'instant.'); return; }
+  window._smSeries = series;
+  const opts = series.map((x, i) => { const na=(trouverEquipeParId(x.a)||{}).nom||''; const nb=(trouverEquipeParId(x.b)||{}).nom||''; return '<option value="'+i+'">'+escapeHtml(x.label+' — '+na+' vs '+nb)+'</option>'; }).join('');
+  const champ = 'width:100%;margin:4px 0 12px;padding:9px;background:#0c0e13;color:#fff;border:1px solid rgba(212,175,55,.3);border-radius:8px;font-family:Oswald,sans-serif';
+  const ov = document.createElement('div'); ov.id='sm-overlay';
+  ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;z-index:99999;padding:16px';
+  ov.innerHTML='<div style="background:#111319;border:1px solid rgba(212,175,55,.5);border-radius:14px;max-width:430px;width:100%;padding:22px;color:#e9e9ee;font-family:Oswald,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.6)">'
+    +'<h3 style="font-family:Teko,sans-serif;font-size:27px;color:#f0c75e;margin:0 0 14px">⚙️ Déclarer le gagnant d\'une série</h3>'
+    +'<label style="font-size:13px;color:#aeb4c0">Série</label><select id="sm-serie" onchange="_majGagnantsSerie()" style="'+champ+'">'+opts+'</select>'
+    +'<label style="font-size:13px;color:#aeb4c0">Gagnant</label><select id="sm-gagnant" style="'+champ+'"></select>'
+    +'<label style="font-size:13px;color:#aeb4c0">Games perdues par le perdant</label><select id="sm-perdues" style="'+champ+'"><option>0</option><option>1</option><option>2</option><option>3</option></select>'
+    +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:6px"><button onclick="fermerSerieManuelle()" style="padding:9px 16px;background:transparent;color:#aeb4c0;border:1px solid rgba(255,255,255,.2);border-radius:8px;cursor:pointer;font-family:Oswald,sans-serif">Annuler</button>'
+    +'<button onclick="sauverSerieManuelle()" style="padding:9px 18px;background:linear-gradient(180deg,#f3d873,#d4af37);color:#0a0a0a;font-weight:700;border:none;border-radius:8px;cursor:pointer;font-family:Oswald,sans-serif">Enregistrer</button></div></div>';
+  ov.addEventListener('click', e => { if(e.target === ov) fermerSerieManuelle(); });
+  document.body.appendChild(ov); _majGagnantsSerie();
+}
+function _majGagnantsSerie(){
+  const i = +document.getElementById('sm-serie').value; const x = (window._smSeries||[])[i]; if(!x) return;
+  const na=(trouverEquipeParId(x.a)||{}).nom||'', nb=(trouverEquipeParId(x.b)||{}).nom||'';
+  const cur = seriesManuelles[x.key]; const sel = g => (cur && cur.gagnant === g) ? ' selected' : '';
+  document.getElementById('sm-gagnant').innerHTML =
+    '<option value="'+x.a+'"'+sel(x.a)+'>'+escapeHtml(na)+'</option>'+
+    '<option value="'+x.b+'"'+sel(x.b)+'>'+escapeHtml(nb)+'</option>'+
+    '<option value="__auto__"'+(!cur?' selected':'')+'>Automatique (retirer l\'override)</option>';
+  if(cur) document.getElementById('sm-perdues').value = String(cur.p||0);
+}
+function fermerSerieManuelle(){ const o=document.getElementById('sm-overlay'); if(o) o.remove(); }
+function sauverSerieManuelle(){
+  const i = +document.getElementById('sm-serie').value; const x = (window._smSeries||[])[i]; if(!x) return;
+  const gag = document.getElementById('sm-gagnant').value; const p = Math.min(parseInt(document.getElementById('sm-perdues').value,10)||0, SERIES_VICTOIRES-1);
+  const manuel = Object.assign({}, seriesManuelles);
+  if(gag === '__auto__') delete manuel[x.key]; else manuel[x.key] = { gagnant:gag, g:SERIES_VICTOIRES, p:p };
+  db.collection('config').doc('series').set({ manuel }, {merge:true})
+    .then(() => { fermerSerieManuelle(); alert('✅ Série mise à jour.'); })
+    .catch(e => alert((typeof t==='function'?t('commun.erreur'):'Erreur : ') + e.message));
 }
 function rendreSeries(){
   const C = document.getElementById('series-contenu'); if(!C) return;
@@ -6025,7 +6074,8 @@ function rendreSeries(){
       + ligne(s.b, s.wb, s.gagnant && s.gagnant === s.b, s.gagnant && s.gagnant !== s.b, s.attente) + '<div class="se-etat">' + etat + '</div></div>';
   };
   const noms = [t('se.r1'), t('se.r2'), t('se.r3')];
-  let html = '<div class="se-bandeau' + (projection ? '' : ' se-live') + '">' + (projection ? '' + icn('bars') + ' ' + t('se.projection') : (S.champion ? '' + icn('trophy') + ' ' + t('se.champion').replace('{x}', escapeHtml((trouverEquipeParId(S.champion) || {}).nom || '')) : '' + icn('flame') + ' ' + t('se.enCours'))) + '</div>';
+  let html = (estAdmin ? '<div style="text-align:center;margin-bottom:14px"><button class="btn btn-ghost" onclick="ouvrirSerieManuelle()">⚙️ Déclarer le gagnant d\'une série</button></div>' : '');
+  html += '<div class="se-bandeau' + (projection ? '' : ' se-live') + '">' + (projection ? '' + icn('bars') + ' ' + t('se.projection') : (S.champion ? '' + icn('trophy') + ' ' + t('se.champion').replace('{x}', escapeHtml((trouverEquipeParId(S.champion) || {}).nom || '')) : '' + icn('flame') + ' ' + t('se.enCours'))) + '</div>';
   html += '<div class="se-arbre">' + S.rondes.map((r, k) => '<div class="se-ronde se-r' + (k + 1) + '"><div class="se-ronde-titre">' + noms[k] + '</div><div class="se-ronde-corps">' + r.map(carte).join('') + '</div></div>').join('') + '</div>';
   html += '<div class="st-aide">' + t('se.aide').replace('{d}', formaterDateCal(FIN_SAISON)).replace('{v}', SERIES_VICTOIRES).replace('{t}', SERIES_VICTOIRES * 2 - 1) + '</div>';
   C.innerHTML = html;
@@ -7514,6 +7564,7 @@ function demarrer(){
   initJoueurs();
   initTrades();
   initMatchs();
+  initSeries();
   initCalendrier();
   initInscriptions();
   initInscriptionsGM();
